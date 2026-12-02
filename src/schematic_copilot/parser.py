@@ -1,6 +1,6 @@
 from pathlib import Path
 
-import fitz
+import pymupdf
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -21,19 +21,19 @@ class SchematicComponent(BaseModel):
 
     designator: str = Field(
         ...,
-        description="Reference tag such as K1, QF1, M1, PLC_DI01, or TB1.",
+        description="Reference tag such as -F121, -M121, -X40, or -T101.",
     )
     category: str = Field(
         ...,
-        description="Component class such as relay, contactor, breaker, motor, sensor, or terminal.",
+        description="Component class such as breaker, motor, terminal, relay, or sensor.",
     )
     description: str | None = Field(
         default=None,
-        description="Component label, coil rating, or functional description if shown.",
+        description="Component label, current rating, cable spec, or functional note if shown.",
     )
     terminals: list[str] = Field(
         default_factory=list,
-        description="Visible pin or terminal identifiers associated with the component.",
+        description="Visible pin, terminal, or wire identifiers associated with the component.",
     )
 
 
@@ -70,9 +70,9 @@ def render_pdf_page_to_png(
         raise FileNotFoundError(f"Schematic PDF not found: {resolved_pdf}")
 
     zoom = dpi / 72.0
-    matrix = fitz.Matrix(zoom, zoom)
+    matrix = pymupdf.Matrix(zoom, zoom)
 
-    with fitz.open(resolved_pdf) as doc:
+    with pymupdf.open(resolved_pdf) as doc:
         if page_index < 0 or page_index >= len(doc):
             raise IndexError(
                 f"page_index {page_index} out of range for PDF with {len(doc)} pages."
@@ -91,10 +91,7 @@ def render_pdf_page_to_png(
 
 def create_genai_client(settings: Settings) -> genai.Client:
     """Create a configured Google GenAI client from validated settings."""
-    return genai.Client(
-        api_key=settings.gemini_api_key.get_secret_value(),
-        http_options=types.HttpOptions(timeout=settings.request_timeout_seconds),
-    )
+    return genai.Client(api_key=settings.gemini_api_key.get_secret_value())
 
 
 def extract_schematic_page(
@@ -146,6 +143,7 @@ def parse_schematic_pdf_page(
     if save_rendered_png:
         stem = Path(pdf_path).stem
         png_output_path = cfg.data_processed_dir / f"{stem}_p{page_index + 1}.png"
+
     png_bytes = render_pdf_page_to_png(
         pdf_path=pdf_path,
         page_index=page_index,
@@ -156,15 +154,14 @@ def parse_schematic_pdf_page(
 
 
 if __name__ == "__main__":
-    import sys
-
+    # Example usage for testing
     settings = get_settings()
-    sample_pdf = (
-        Path(sys.argv[1]) if len(sys.argv) > 1 else settings.data_raw_dir / "sample.pdf"
+    pdf_file = Path("data/raw/sample.pdf")
+    page_number = 0  # First page
+    extraction_result = parse_schematic_pdf_page(
+        pdf_path=pdf_file,
+        page_index=page_number,
+        settings=settings,
+        save_rendered_png=True,
     )
-    page_num = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-
-    result = parse_schematic_pdf_page(
-        sample_pdf, page_index=page_num, settings=settings
-    )
-    print(result.model_dump_json(indent=2))
+    print(extraction_result.model_dump_json(indent=2))
