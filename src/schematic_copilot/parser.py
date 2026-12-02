@@ -1,3 +1,9 @@
+import hashlib
+import json
+import os
+import tempfile
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pymupdf
@@ -6,6 +12,8 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from schematic_copilot.config import Settings, get_settings
+
+SCHEMA_VERSION = "1.0.0"
 
 EXTRACTION_SYSTEM_PROMPT = """
 You are an industrial electrical engineering schematic parser.
@@ -56,6 +64,75 @@ class SchematicPageExtraction(BaseModel):
         default_factory=list,
         description="Key diagnostic or engineering notes printed on the sheet.",
     )
+
+
+class ExtractionProvenance(BaseModel):
+    """Traceability metadata for a single schematic extraction artifact."""
+
+    schema_version: str = SCHEMA_VERSION
+    extracted_at_utc: str
+    latency_ms: float = Field(ge=0.0)
+    model_id: str
+    temperature: float
+    render_dpi: int | None = Field(default=None, ge=1)
+    page_index: int | None = Field(default=None, ge=0)
+    page_number: int | None = Field(default=None, ge=1)
+    source_pdf_path: str | None = None
+    source_pdf_sha256: str | None = None
+    image_sha256: str
+    image_bytes_len: int = Field(ge=1)
+    component_count: int = Field(ge=0)
+
+
+class SchematicExtractionArtifact(BaseModel):
+    """Self-contained extraction payload paired with run provenance."""
+
+    provenance: ExtractionProvenance
+    extraction: SchematicPageExtraction
+
+
+def sha256_bytes(data: bytes) -> str:
+    """Return lowercase hex SHA-256 digest for raw bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    """Stream a file in chunks and return its lowercase hex SHA-256 digest."""
+    hasher = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def save_json_atomic(payload: BaseModel | dict, output_path: Path) -> Path:
+    """Atomically write JSON to disk via temp file + fsync + os.replace."""
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    content = (
+        payload.model_dump_json(indent=2)
+        if isinstance(payload, BaseModel)
+        else json.dumps(payload, indent=2, ensure_ascii=False)
+    )
+
+    fd, tmp_name = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+    return target
 
 
 def render_pdf_page_to_png(
@@ -131,37 +208,87 @@ def extract_schematic_page(
     return SchematicPageExtraction.model_validate_json(response.text)
 
 
+def save_extraction_artifacts(
+    extraction: SchematicPageExtraction,
+    image_bytes: bytes,
+    settings: Settings,
+    artifact_dir: Path,
+    latency_ms: float,
+    pdf_path: Path | None = None,
+    page_index: int | None = None,
+) -> tuple[Path, Path]:
+    """Save extraction.json (envelope) and provenance.json atomically in artifact_dir."""
+    resolved_pdf = Path(pdf_path) if pdf_path is not None else None
+    provenance = ExtractionProvenance(
+        extracted_at_utc=datetime.now(UTC).isoformat(),
+        latency_ms=round(latency_ms, 2),
+        model_id=settings.gemini_model,
+        temperature=0.0,
+        render_dpi=settings.render_dpi if resolved_pdf is not None else None,
+        page_index=page_index,
+        page_number=(page_index + 1) if page_index is not None else None,
+        source_pdf_path=str(resolved_pdf) if resolved_pdf is not None else None,
+        source_pdf_sha256=(
+            sha256_file(resolved_pdf)
+            if resolved_pdf is not None and resolved_pdf.is_file()
+            else None
+        ),
+        image_sha256=sha256_bytes(image_bytes),
+        image_bytes_len=len(image_bytes),
+        component_count=len(extraction.components),
+    )
+
+    envelope = SchematicExtractionArtifact(
+        provenance=provenance,
+        extraction=extraction,
+    )
+
+    extraction_path = save_json_atomic(envelope, artifact_dir / "extraction.json")
+    provenance_path = save_json_atomic(provenance, artifact_dir / "provenance.json")
+    return extraction_path, provenance_path
+
+
 def parse_schematic_pdf_page(
     pdf_path: Path,
     page_index: int = 0,
     settings: Settings | None = None,
     save_rendered_png: bool = True,
+    save_json: bool = True,
 ) -> SchematicPageExtraction:
-    """Render a PDF page at configured DPI and run structured VLM extraction."""
+    """Render a PDF page, run structured VLM extraction, and optionally persist artifacts."""
     cfg = settings or get_settings()
-    png_output_path: Path | None = None
-    if save_rendered_png:
-        stem = Path(pdf_path).stem
-        png_output_path = cfg.data_processed_dir / f"{stem}_p{page_index + 1}.png"
+    resolved_pdf = Path(pdf_path)
+    artifact_dir = (
+        cfg.data_processed_dir
+        / "artifacts"
+        / resolved_pdf.stem
+        / f"page_{page_index + 1:04d}"
+    )
+
+    png_output_path: Path | None = (
+        artifact_dir / "rendered.png" if save_rendered_png else None
+    )
 
     png_bytes = render_pdf_page_to_png(
-        pdf_path=pdf_path,
+        pdf_path=resolved_pdf,
         page_index=page_index,
         dpi=cfg.render_dpi,
         output_path=png_output_path,
     )
-    return extract_schematic_page(image_bytes=png_bytes, settings=cfg)
 
+    start = time.perf_counter()
+    extraction = extract_schematic_page(image_bytes=png_bytes, settings=cfg)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
 
-if __name__ == "__main__":
-    # Example usage for testing
-    settings = get_settings()
-    pdf_file = Path("data/raw/sample.pdf")
-    page_number = 0  # First page
-    extraction_result = parse_schematic_pdf_page(
-        pdf_path=pdf_file,
-        page_index=page_number,
-        settings=settings,
-        save_rendered_png=True,
-    )
-    print(extraction_result.model_dump_json(indent=2))
+    if save_json:
+        save_extraction_artifacts(
+            extraction=extraction,
+            image_bytes=png_bytes,
+            settings=cfg,
+            artifact_dir=artifact_dir,
+            latency_ms=elapsed_ms,
+            pdf_path=resolved_pdf,
+            page_index=page_index,
+        )
+
+    return extraction
