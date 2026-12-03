@@ -15,3 +15,4 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+run_agent.sh
