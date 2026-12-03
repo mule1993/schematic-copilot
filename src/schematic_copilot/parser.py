@@ -33,15 +33,24 @@ class SchematicComponent(BaseModel):
     )
     category: str = Field(
         ...,
-        description="Component class such as breaker, motor, terminal, relay, or sensor.",
+        description=(
+            "Component class such as breaker, motor, "
+            "terminal, relay, or sensor."
+        ),
     )
     description: str | None = Field(
         default=None,
-        description="Component label, current rating, cable spec, or functional note if shown.",
+        description=(
+            "Component label, current rating, cable spec, "
+            "or functional note if shown."
+        ),
     )
     terminals: list[str] = Field(
         default_factory=list,
-        description="Visible pin, terminal, or wire identifiers associated with the component.",
+        description=(
+            "Visible pin, terminal, or wire identifiers "
+            "associated with the component."
+        ),
     )
 
 
@@ -141,7 +150,10 @@ def render_pdf_page_to_png(
     dpi: int = 300,
     output_path: Path | None = None,
 ) -> bytes:
-    """Render a single PDF page to PNG bytes using PyMuPDF and optionally save to disk."""
+    """Render a single PDF page to PNG bytes using PyMuPDF
+
+    and optionally save to disk.
+    """
     resolved_pdf = Path(pdf_path)
     if not resolved_pdf.is_file():
         raise FileNotFoundError(f"Schematic PDF not found: {resolved_pdf}")
@@ -177,7 +189,10 @@ def extract_schematic_page(
     client: genai.Client | None = None,
     mime_type: str = "image/png",
 ) -> SchematicPageExtraction:
-    """Extract structured schematic data from image bytes using Gemini Structured Outputs."""
+    """Extract structured schematic data from image bytes
+
+    using Gemini Structured Outputs.
+    """
     cfg = settings or get_settings()
     genai_client = client or create_genai_client(cfg)
 
@@ -217,7 +232,10 @@ def save_extraction_artifacts(
     pdf_path: Path | None = None,
     page_index: int | None = None,
 ) -> tuple[Path, Path]:
-    """Save extraction.json (envelope) and provenance.json atomically in artifact_dir."""
+    """Save extraction.json (envelope) and provenance.json
+
+    atomically in artifact_dir.
+    """
     resolved_pdf = Path(pdf_path) if pdf_path is not None else None
     provenance = ExtractionProvenance(
         extracted_at_utc=datetime.now(UTC).isoformat(),
@@ -255,7 +273,10 @@ def parse_schematic_pdf_page(
     save_rendered_png: bool = True,
     save_json: bool = True,
 ) -> SchematicPageExtraction:
-    """Render a PDF page, run structured VLM extraction, and optionally persist artifacts."""
+    """Render a PDF page, run structured VLM extraction,
+
+    and optionally persist artifacts.
+    """
     cfg = settings or get_settings()
     resolved_pdf = Path(pdf_path)
     artifact_dir = (

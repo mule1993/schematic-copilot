@@ -64,7 +64,10 @@ def sample_extraction() -> SchematicPageExtraction:
             SchematicComponent(
                 designator="-M121",
                 category="motor",
-                description="Preform cooling fan 1, cable =.3102-W121 JZ-603-CY 4x2.5 mm²",
+                description=(
+                    "Preform cooling fan 1, "
+                    "cable =.3102-W121 JZ-603-CY 4x2.5 mm²"
+                ),
                 terminals=["PE", "SH", "1", "2", "3"],
             ),
         ],
